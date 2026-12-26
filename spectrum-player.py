@@ -8,6 +8,7 @@ import numpy as np
 import sounddevice as sd
 import soundfile as sf
 from visualizers import AudioFrame, BaseVisualizer, get_visualizer_names, create_visualizer #Importing visualizer library
+from media_controls import MediaController
 
 try:
     import mutagen
@@ -410,7 +411,8 @@ class VisualizerWidget(QWidget):
 
     def update_frame(self):
         samples = self.engine.get_samples(2048)
-        fft = np.abs(np.fft.rfft(samples * self.window))
+        # Normalize FFT by window sum so magnitudes stay in [0.0, 1.0]
+        fft = np.abs(np.fft.rfft(samples * self.window)) / (np.sum(self.window) * 0.5)
         sr = self.engine.samplerate
         freqs = np.fft.rfftfreq(len(samples), d=1.0 / sr)
 
@@ -419,9 +421,20 @@ class VisualizerWidget(QWidget):
 
         for i in range(self.num_bars):
             mask = (freqs >= edges[i]) & (freqs < edges[i + 1])
+            center_freq = 0.5 * (edges[i] + edges[i + 1])
             if np.any(mask):
-                mag = np.mean(fft[mask])
-                new_levels[i] = min(1.0, math.log1p(mag * 1.8) / 4.2)
+                mag = float(np.mean(fft[mask]))
+            else:
+                mag = float(np.interp(center_freq, freqs, fft))
+
+            # Convert to dBFS and apply subtle pink-noise tilt (+3 dB/octave relative to 1 kHz)
+            db = 20.0 * math.log10(mag + 1e-7)
+            tilt_db = 3.0 * math.log2(center_freq / 1000.0)
+            adjusted_db = db + tilt_db
+
+            # Map -62 dB (silence) .. -10 dB (loud peak) -> [0.0, 1.0]
+            val = (adjusted_db + 62.0) / 52.0
+            new_levels[i] = max(0.0, min(1.0, val))
 
         for i in range(self.num_bars):
             if new_levels[i] > self.levels[i]:
@@ -550,6 +563,14 @@ class SpectrumPlayer(QMainWindow):
         self._apply_mica_styles()
         self._refresh_transport_icons()
         self._setup_shortcuts()
+
+        self.media_controls = MediaController(self)
+        self.media_controls.play_requested.connect(self._play)
+        self.media_controls.pause_requested.connect(self._pause)
+        self.media_controls.toggle_requested.connect(self._toggle_play)
+        self.media_controls.next_requested.connect(self._next_track)
+        self.media_controls.prev_requested.connect(self._prev_track)
+        self.media_controls.seek_requested.connect(self._seek_to)
 
         if hasattr(app.styleHints(), "colorSchemeChanged"):
             app.styleHints().colorSchemeChanged.connect(self._on_system_theme_changed)
@@ -1011,6 +1032,26 @@ class SpectrumPlayer(QMainWindow):
         self._add_paths(paths)
 
     # --- Playback Controls ---
+
+    def _play(self):
+        if self.current_index == -1 and self.playlist:
+            self._play_index(0)
+            return
+        self.engine.play()
+        self._refresh_transport_icons()
+        self.media_controls.update_playback_state(True, self.engine.current_time, self.engine.duration)
+
+    def _pause(self):
+        self.engine.pause()
+        self._refresh_transport_icons()
+        self.media_controls.update_playback_state(False, self.engine.current_time, self.engine.duration)
+
+    def _seek_to(self, seconds: float):
+        self.engine.seek(seconds)
+        self.media_controls.update_playback_state(
+            self.engine.is_playing, self.engine.current_time, self.engine.duration
+        )
+
     def _play_index(self, index: int):
         if not (0 <= index < len(self.playlist)):
             return
@@ -1027,6 +1068,8 @@ class SpectrumPlayer(QMainWindow):
             self.artist_label.setText(artist)
             self.art_label.setPixmap(make_rounded_pixmap(art_bytes, 52, 6, self.dark_mode))
             self._refresh_transport_icons()
+            self.media_controls.update_metadata(title, artist, self.engine.duration, art_bytes)
+            self.media_controls.update_playback_state(True, 0.0, self.engine.duration)
         except Exception as e:
             self.track_label.setText(f"Could not load file: {e}")
 
@@ -1039,6 +1082,9 @@ class SpectrumPlayer(QMainWindow):
             return
         self.engine.toggle()
         self._refresh_transport_icons()
+        self.media_controls.update_playback_state(
+            self.engine.is_playing, self.engine.current_time, self.engine.duration
+        )
 
     def _next_track(self):
         if self.playlist:
@@ -1052,6 +1098,9 @@ class SpectrumPlayer(QMainWindow):
         dur = self.engine.duration
         if dur > 0:
             self.engine.seek((self.seek_slider.value() / 1000.0) * dur)
+            self.media_controls.update_playback_state(
+                self.engine.is_playing, self.engine.current_time, dur
+            )
         self.is_seeking = False
 
     def _change_viz_mode(self, mode: str):
@@ -1081,6 +1130,7 @@ class SpectrumPlayer(QMainWindow):
     def closeEvent(self, event):
         self.timer.stop()
         self.engine.stop_stream()
+        self.media_controls.shutdown()
         super().closeEvent(event)
 
 
