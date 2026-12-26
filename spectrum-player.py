@@ -25,7 +25,7 @@ from PyQt6.QtGui import (
 from PyQt6.QtWidgets import (
     QApplication, QMainWindow, QWidget, QVBoxLayout, QHBoxLayout,
     QPushButton, QSlider, QLabel, QListWidget, QFileDialog,
-    QSplitter, QFrame, QComboBox
+    QSplitter, QFrame, QComboBox, QSizePolicy
 )
 
 SUPPORTED_EXTS = {".mp3", ".wav", ".flac", ".ogg", ".aiff", ".aif"}
@@ -205,8 +205,11 @@ def extract_metadata(filepath: str) -> tuple[str, str, bytes | None]:
 
 
 def make_rounded_pixmap(data: bytes | None, size: int = 52, radius: int = 6, dark: bool = True) -> QPixmap:
-    """Creates a crisp rounded-corner album art pixmap or a Fluent placeholder."""
-    out = QPixmap(size, size)
+    """Creates a crisp 4x HiDPI rounded-corner album art pixmap or vector placeholder."""
+    dpr = 4.0
+    px = int(size * dpr)
+    out = QPixmap(px, px)
+    out.setDevicePixelRatio(dpr)
     out.fill(Qt.GlobalColor.transparent)
 
     painter = QPainter(out)
@@ -222,22 +225,34 @@ def make_rounded_pixmap(data: bytes | None, size: int = 52, radius: int = 6, dar
         src = QPixmap()
         if src.loadFromData(data):
             scaled = src.scaled(
-                size, size,
+                px, px,
                 Qt.AspectRatioMode.KeepAspectRatioByExpanding,
                 Qt.TransformationMode.SmoothTransformation
             )
-            x = (scaled.width() - size) // 2
-            y = (scaled.height() - size) // 2
-            painter.drawPixmap(0, 0, scaled, x, y, size, size)
+            x = (scaled.width() - px) // 2
+            y = (scaled.height() - px) // 2
+            painter.drawPixmap(QRectF(0, 0, size, size), scaled, QRectF(x, y, px, px))
             loaded = True
 
     if not loaded:
         bg = QColor(255, 255, 255, 18) if dark else QColor(0, 0, 0, 14)
-        fg = QColor(255, 255, 255, 120) if dark else QColor(0, 0, 0, 110)
-        painter.fillRect(0, 0, size, size, bg)
-        painter.setPen(fg)
-        painter.setFont(QFont("Segoe UI Variable", 18))
-        painter.drawText(QRectF(0, 0, size, size), Qt.AlignmentFlag.AlignCenter, "♪")
+        fg = QColor(255, 255, 255, 130) if dark else QColor(0, 0, 0, 115)
+        painter.fillRect(QRectF(0, 0, size, size), bg)
+
+        # Crisp vector eighth-note icon
+        s = float(size)
+        painter.setPen(Qt.PenStyle.NoPen)
+        painter.setBrush(QBrush(fg))
+        painter.drawEllipse(QPointF(s * 0.42, s * 0.66), s * 0.085, s * 0.068)
+
+        pen = QPen(fg, s * 0.045, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap, Qt.PenJoinStyle.RoundJoin)
+        painter.setPen(pen)
+        painter.setBrush(Qt.BrushStyle.NoBrush)
+        stem = QPainterPath()
+        stem.moveTo(s * 0.49, s * 0.64)
+        stem.lineTo(s * 0.49, s * 0.28)
+        stem.cubicTo(s * 0.62, s * 0.30, s * 0.66, s * 0.39, s * 0.60, s * 0.46)
+        painter.drawPath(stem)
 
     painter.end()
     return out
@@ -701,23 +716,37 @@ class SpectrumPlayer(QMainWindow):
         controls_row.addWidget(self.play_btn)
         controls_row.addWidget(self.next_btn)
 
-        # Right: Volume
-        vol_row = QHBoxLayout()
-        vol_row.setSpacing(8)
+        # Right: Volume (flattened so "Vol" stays pinned right next to the slider)
+        right_container = QWidget()
+        right_container.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
+        vol_wrap = QHBoxLayout(right_container)
+        vol_wrap.setContentsMargins(0, 0, 0, 0)
+        vol_wrap.setSpacing(8)
+
         vol_icon = QLabel("Vol")
         vol_icon.setObjectName("TimeLabel")
+        vol_icon.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Preferred)
+
         self.vol_slider = FluentSlider(Qt.Orientation.Horizontal, dark_mode=self.dark_mode)
         self.vol_slider.setRange(0, 100)
         self.vol_slider.setValue(80)
         self.vol_slider.setFixedWidth(115)
         self.vol_slider.valueChanged.connect(lambda v: self.engine.set_volume(v / 100.0))
-        vol_row.addWidget(vol_icon)
-        vol_row.addWidget(self.vol_slider)
 
-        bottom_row.addLayout(meta_row, stretch=1)
-        bottom_row.addLayout(controls_row)
-        bottom_row.addStretch(1)
-        bottom_row.addLayout(vol_row)
+        vol_wrap.addStretch()
+        vol_wrap.addWidget(vol_icon)
+        vol_wrap.addWidget(self.vol_slider)
+
+        # Wrap left & right sides in equal-stretch containers so controls stay dead-center
+        left_container = QWidget()
+        left_container.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
+        meta_row.setContentsMargins(0, 0, 0, 0)
+        meta_row.addStretch()
+        left_container.setLayout(meta_row)
+
+        bottom_row.addWidget(left_container, stretch=1)
+        bottom_row.addLayout(controls_row, stretch=0)
+        bottom_row.addWidget(right_container, stretch=1)
         deck_layout.addLayout(bottom_row)
 
         root.addWidget(deck)
