@@ -1,15 +1,25 @@
 import os
 import sys
 import math
+import base64
+import ctypes
 import threading
 import numpy as np
 import sounddevice as sd
 import soundfile as sf
 
-from PyQt6.QtCore import Qt, QTimer, QRectF, QPointF
+try:
+    import mutagen
+    from mutagen.flac import Picture
+    HAS_MUTAGEN = True
+except ImportError:
+    HAS_MUTAGEN = False
+
+from PyQt6.QtCore import Qt, QTimer, QRectF, QPointF, QSize
 from PyQt6.QtGui import (
-    QPainter, QColor, QLinearGradient, QPen, QBrush,
-    QFont, QKeySequence, QShortcut, QDragEnterEvent, QDropEvent
+    QPainter, QPainterPath, QColor, QLinearGradient, QPen, QBrush,
+    QFont, QPixmap, QIcon, QPolygonF, QKeySequence, QShortcut,
+    QDragEnterEvent, QDropEvent
 )
 from PyQt6.QtWidgets import (
     QApplication, QMainWindow, QWidget, QVBoxLayout, QHBoxLayout,
@@ -20,8 +30,220 @@ from PyQt6.QtWidgets import (
 SUPPORTED_EXTS = {".mp3", ".wav", ".flac", ".ogg", ".aiff", ".aif"}
 
 
+def is_system_dark_mode(app: QApplication) -> bool:
+    """Detects OS dark mode via Qt 6.5+ ColorScheme, with Windows/macOS fallbacks."""
+    try:
+        scheme = app.styleHints().colorScheme()
+        if scheme == Qt.ColorScheme.Dark:
+            return True
+        if scheme == Qt.ColorScheme.Light:
+            return False
+    except AttributeError:
+        pass
+
+    if sys.platform == "win32":
+        try:
+            import winreg
+            key = winreg.OpenKey(
+                winreg.HKEY_CURRENT_USER,
+                r"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize"
+            )
+            value, _ = winreg.QueryValueEx(key, "AppsUseLightTheme")
+            winreg.CloseKey(key)
+            return value == 0
+        except Exception:
+            return True
+    return True
+
+
+def apply_windows_mica(hwnd: int, dark: bool = True, backdrop_type: int = 2) -> bool:
+    """
+    Applies native Windows 11 Mica / Mica Alt / Acrylic via dwmapi.dll.
+    backdrop_type: 2 = Mica, 3 = Acrylic, 4 = Mica Alt
+    """
+    if sys.platform != "win32":
+        return False
+    try:
+        ver = sys.getwindowsversion()
+        if ver.build < 22000:
+            return False
+
+        dwmapi = ctypes.windll.dwmapi
+
+        class MARGINS(ctypes.Structure):
+            _fields_ = [
+                ("cxLeftWidth", ctypes.c_int),
+                ("cxRightWidth", ctypes.c_int),
+                ("cyTopHeight", ctypes.c_int),
+                ("cyBottomHeight", ctypes.c_int),
+            ]
+
+        margins = MARGINS(-1, -1, -1, -1)
+        dwmapi.DwmExtendFrameIntoClientArea(hwnd, ctypes.byref(margins))
+
+        DWMWA_USE_IMMERSIVE_DARK_MODE = 20
+        dark_val = ctypes.c_int(1 if dark else 0)
+        dwmapi.DwmSetWindowAttribute(
+            hwnd, DWMWA_USE_IMMERSIVE_DARK_MODE,
+            ctypes.byref(dark_val), ctypes.sizeof(dark_val)
+        )
+
+        if ver.build >= 22621:
+            DWMWA_SYSTEMBACKDROP_TYPE = 38
+            backdrop = ctypes.c_int(backdrop_type)
+            dwmapi.DwmSetWindowAttribute(
+                hwnd, DWMWA_SYSTEMBACKDROP_TYPE,
+                ctypes.byref(backdrop), ctypes.sizeof(backdrop)
+            )
+        else:
+            DWMWA_MICA_EFFECT = 1029
+            mica_val = ctypes.c_int(1)
+            dwmapi.DwmSetWindowAttribute(
+                hwnd, DWMWA_MICA_EFFECT,
+                ctypes.byref(mica_val), ctypes.sizeof(mica_val)
+            )
+        return True
+    except Exception:
+        return False
+
+
+def make_transport_icon(kind: str, dark: bool = True, size: int = 24) -> QIcon:
+    """Draws razor-sharp 4x HiDPI Fluent vector icons."""
+    dpr = 4.0
+    px = int(size * dpr)
+    pm = QPixmap(px, px)
+    pm.setDevicePixelRatio(dpr)
+    pm.fill(Qt.GlobalColor.transparent)
+
+    painter = QPainter(pm)
+    painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+    color = QColor("#ffffff") if dark else QColor("#000000")
+    painter.setPen(Qt.PenStyle.NoPen)
+    painter.setBrush(QBrush(color))
+
+    s = float(size)
+    if kind == "play":
+        poly = QPolygonF([
+            QPointF(s * 0.28, s * 0.16),
+            QPointF(s * 0.84, s * 0.50),
+            QPointF(s * 0.28, s * 0.84),
+        ])
+        painter.drawPolygon(poly)
+    elif kind == "pause":
+        bar_w = s * 0.17
+        bar_h = s * 0.64
+        y = s * 0.18
+        painter.drawRoundedRect(QRectF(s * 0.24, y, bar_w, bar_h), 1.5, 1.5)
+        painter.drawRoundedRect(QRectF(s * 0.59, y, bar_w, bar_h), 1.5, 1.5)
+    elif kind == "prev":
+        painter.drawRoundedRect(QRectF(s * 0.20, s * 0.22, s * 0.11, s * 0.56), 1.0, 1.0)
+        poly = QPolygonF([
+            QPointF(s * 0.80, s * 0.22),
+            QPointF(s * 0.34, s * 0.50),
+            QPointF(s * 0.80, s * 0.78),
+        ])
+        painter.drawPolygon(poly)
+    elif kind == "next":
+        poly = QPolygonF([
+            QPointF(s * 0.20, s * 0.22),
+            QPointF(s * 0.66, s * 0.50),
+            QPointF(s * 0.20, s * 0.78),
+        ])
+        painter.drawPolygon(poly)
+        painter.drawRoundedRect(QRectF(s * 0.69, s * 0.22, s * 0.11, s * 0.56), 1.0, 1.0)
+
+    painter.end()
+    return QIcon(pm)
+
+
+def extract_metadata(filepath: str) -> tuple[str, str, bytes | None]:
+    """Extracts (title, artist, cover_art_bytes) from MP3, FLAC, or OGG files."""
+    fallback_title = os.path.splitext(os.path.basename(filepath))[0]
+    title, artist, art_bytes = fallback_title, "Unknown artist", None
+
+    if not HAS_MUTAGEN:
+        return title, artist, art_bytes
+
+    try:
+        audio = mutagen.File(filepath)
+        if audio is None:
+            return title, artist, art_bytes
+
+        if audio.tags:
+            for key in ("TIT2", "title", "TITLE"):
+                if key in audio.tags:
+                    val = audio.tags[key]
+                    title = str(val[0] if isinstance(val, list) else val).replace("\x00", ", ")
+                    break
+            for key in ("TPE1", "artist", "ARTIST"):
+                if key in audio.tags:
+                    val = audio.tags[key]
+                    if isinstance(val, list):
+                        artist = ", ".join(str(v).replace("\x00", ", ") for v in val)
+                    else:
+                        artist = str(val).replace("\x00", ", ")
+                    break
+
+            for key in audio.tags.keys():
+                if key.startswith("APIC"):
+                    art_bytes = audio.tags[key].data
+                    break
+
+            if art_bytes is None and "metadata_block_picture" in audio.tags:
+                raw = base64.b64decode(audio.tags["metadata_block_picture"][0])
+                pic = Picture(raw)
+                art_bytes = pic.data
+
+        if art_bytes is None and hasattr(audio, "pictures") and audio.pictures:
+            art_bytes = audio.pictures[0].data
+
+    except Exception:
+        pass
+
+    return title, artist, art_bytes
+
+
+def make_rounded_pixmap(data: bytes | None, size: int = 52, radius: int = 6, dark: bool = True) -> QPixmap:
+    """Creates a crisp rounded-corner album art pixmap or a Fluent placeholder."""
+    out = QPixmap(size, size)
+    out.fill(Qt.GlobalColor.transparent)
+
+    painter = QPainter(out)
+    painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+    painter.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform)
+
+    path = QPainterPath()
+    path.addRoundedRect(QRectF(0, 0, size, size), radius, radius)
+    painter.setClipPath(path)
+
+    loaded = False
+    if data:
+        src = QPixmap()
+        if src.loadFromData(data):
+            scaled = src.scaled(
+                size, size,
+                Qt.AspectRatioMode.KeepAspectRatioByExpanding,
+                Qt.TransformationMode.SmoothTransformation
+            )
+            x = (scaled.width() - size) // 2
+            y = (scaled.height() - size) // 2
+            painter.drawPixmap(0, 0, scaled, x, y, size, size)
+            loaded = True
+
+    if not loaded:
+        bg = QColor(255, 255, 255, 18) if dark else QColor(0, 0, 0, 14)
+        fg = QColor(255, 255, 255, 120) if dark else QColor(0, 0, 0, 110)
+        painter.fillRect(0, 0, size, size, bg)
+        painter.setPen(fg)
+        painter.setFont(QFont("Segoe UI Variable", 18))
+        painter.drawText(QRectF(0, 0, size, size), Qt.AlignmentFlag.AlignCenter, "♪")
+
+    painter.end()
+    return out
+
+
 class AudioEngine:
-    """Low-latency native audio engine using PortAudio (CoreAudio / WASAPI)."""
+    """Low-latency native audio engine using PortAudio (WASAPI / CoreAudio)."""
 
     def __init__(self):
         self.data: np.ndarray | None = None
@@ -124,7 +346,6 @@ class AudioEngine:
         return self.pos / self.samplerate
 
     def get_samples(self, size: int = 2048) -> np.ndarray:
-        """Returns the most recent mono audio window for FFT/waveform rendering."""
         if self.data is None or not self.is_playing:
             return np.zeros(size, dtype=np.float32)
 
@@ -141,24 +362,25 @@ class AudioEngine:
 
 
 class VisualizerWidget(QWidget):
-    """60 FPS hardware-friendly QPainter visualizer with 3 modes."""
+    """60 FPS translucent Fluent-styled visualizer with overlaid Spectrum title."""
 
-    def __init__(self, engine: AudioEngine, parent=None):
+    def __init__(self, engine: AudioEngine, dark_mode: bool = True, parent=None):
         super().__init__(parent)
         self.engine = engine
+        self.dark_mode = dark_mode
         self.mode = "Spectrum Bars"
         self.num_bars = 56
         self.levels = np.zeros(self.num_bars, dtype=np.float32)
         self.peaks = np.zeros(self.num_bars, dtype=np.float32)
         self.waveform = np.zeros(512, dtype=np.float32)
         self.window = np.hanning(2048).astype(np.float32)
-        self.setMinimumHeight(280)
+        self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground)
+        self.setMinimumHeight(300)
 
     def update_frame(self):
         samples = self.engine.get_samples(2048)
         self.waveform = samples[-512:]
 
-        # Logarithmic FFT binning for balanced bass/mid/treble response
         fft = np.abs(np.fft.rfft(samples * self.window))
         sr = self.engine.samplerate
         freqs = np.fft.rfftfreq(len(samples), d=1.0 / sr)
@@ -170,11 +392,9 @@ class VisualizerWidget(QWidget):
             mask = (freqs >= edges[i]) & (freqs < edges[i + 1])
             if np.any(mask):
                 mag = np.mean(fft[mask])
-                # Log-scale compression so quiet and loud passages both look great
                 val = math.log1p(mag * 1.8) / 4.2
                 new_levels[i] = min(1.0, val)
 
-        # Smooth attack/decay
         for i in range(self.num_bars):
             if new_levels[i] > self.levels[i]:
                 self.levels[i] = self.levels[i] * 0.35 + new_levels[i] * 0.65
@@ -194,11 +414,8 @@ class VisualizerWidget(QWidget):
 
         w, h = self.width(), self.height()
 
-        # Background gradient
-        bg = QLinearGradient(0, 0, 0, h)
-        bg.setColorAt(0.0, QColor("#0d1017"))
-        bg.setColorAt(1.0, QColor("#151a26"))
-        painter.fillRect(0, 0, w, h, bg)
+        wash = QColor(0, 0, 0, 36) if self.dark_mode else QColor(255, 255, 255, 65)
+        painter.fillRect(0, 0, w, h, wash)
 
         if self.mode == "Spectrum Bars":
             self._draw_bars(painter, w, h)
@@ -207,105 +424,199 @@ class VisualizerWidget(QWidget):
         elif self.mode == "Radial Pulse":
             self._draw_radial(painter, w, h)
 
+        title_color = QColor(255, 255, 255, 235) if self.dark_mode else QColor(20, 20, 20, 225)
+        painter.setPen(title_color)
+        font = QFont("Segoe UI Variable", 18, QFont.Weight.DemiBold)
+        font.setLetterSpacing(QFont.SpacingType.AbsoluteSpacing, 1.2)
+        painter.setFont(font)
+        painter.drawText(QRectF(0, 14, w, 36), Qt.AlignmentFlag.AlignHCenter | Qt.AlignmentFlag.AlignTop, "Spectrum")
+
     def _draw_bars(self, painter: QPainter, w: int, h: int):
-        margin = 24
-        usable_w = w - 2 * margin
-        usable_h = h - 2 * margin
+        margin_x = 24
+        top_margin = 62
+        bottom_margin = 24
+        usable_w = w - 2 * margin_x
+        usable_h = max(40, h - top_margin - bottom_margin)
         gap = 4
         bar_w = max(2.0, (usable_w - gap * (self.num_bars - 1)) / self.num_bars)
 
-        grad = QLinearGradient(0, h - margin, 0, margin)
-        grad.setColorAt(0.0, QColor("#3b82f6"))
-        grad.setColorAt(0.55, QColor("#8b5cf6"))
-        grad.setColorAt(1.0, QColor("#ec4899"))
+        grad = QLinearGradient(0, h - bottom_margin, 0, top_margin)
+        if self.dark_mode:
+            grad.setColorAt(0.0, QColor(0, 120, 212, 215))
+            grad.setColorAt(0.55, QColor(96, 205, 255, 235))
+            grad.setColorAt(1.0, QColor(180, 234, 255, 250))
+            peak_color = QColor(255, 255, 255, 215)
+        else:
+            grad.setColorAt(0.0, QColor(0, 90, 158, 225))
+            grad.setColorAt(0.55, QColor(0, 120, 212, 235))
+            grad.setColorAt(1.0, QColor(56, 178, 255, 245))
+            peak_color = QColor(0, 75, 140, 210)
 
         painter.setPen(Qt.PenStyle.NoPen)
 
         for i in range(self.num_bars):
-            x = margin + i * (bar_w + gap)
+            x = margin_x + i * (bar_w + gap)
             bar_h = max(3.0, self.levels[i] * usable_h)
-            y = h - margin - bar_h
+            y = h - bottom_margin - bar_h
 
             painter.setBrush(QBrush(grad))
-            painter.drawRoundedRect(QRectF(x, y, bar_w, bar_h), 3, 3)
+            painter.drawRoundedRect(QRectF(x, y, bar_w, bar_h), 2.5, 2.5)
 
-            # Falling peak cap
-            peak_y = h - margin - (self.peaks[i] * usable_h) - 4
-            painter.setBrush(QBrush(QColor("#f8fafc")))
-            painter.drawRoundedRect(QRectF(x, min(peak_y, h - margin - 3), bar_w, 3), 1.5, 1.5)
+            peak_y = h - bottom_margin - (self.peaks[i] * usable_h) - 4
+            painter.setBrush(QBrush(peak_color))
+            painter.drawRoundedRect(QRectF(x, min(peak_y, h - bottom_margin - 3), bar_w, 2.5), 1.2, 1.2)
 
     def _draw_waveform(self, painter: QPainter, w: int, h: int):
-        mid_y = h / 2.0
+        mid_y = (h + 32) / 2.0
         n = len(self.waveform)
         step = w / max(1, n - 1)
 
-        # Subtle center line
-        painter.setPen(QPen(QColor(255, 255, 255, 25), 1))
+        line_col = QColor(255, 255, 255, 22) if self.dark_mode else QColor(0, 0, 0, 22)
+        painter.setPen(QPen(line_col, 1))
         painter.drawLine(0, int(mid_y), w, int(mid_y))
 
         grad = QLinearGradient(0, 0, w, 0)
-        grad.setColorAt(0.0, QColor("#06b6d4"))
-        grad.setColorAt(0.5, QColor("#8b5cf6"))
-        grad.setColorAt(1.0, QColor("#ec4899"))
+        if self.dark_mode:
+            grad.setColorAt(0.0, QColor("#0078d4"))
+            grad.setColorAt(0.5, QColor("#60cdff"))
+            grad.setColorAt(1.0, QColor("#99ebff"))
+        else:
+            grad.setColorAt(0.0, QColor("#004578"))
+            grad.setColorAt(0.5, QColor("#0067c0"))
+            grad.setColorAt(1.0, QColor("#0099bc"))
 
-        # Soft glow pass + sharp core pass
-        for width, alpha in [(6, 60), (2.2, 255)]:
+        for width, alpha in [(5.5, 50), (2.0, 245)]:
             pen = QPen(QBrush(grad), width)
             pen.setCapStyle(Qt.PenCapStyle.RoundCap)
             painter.setPen(pen)
             painter.setOpacity(alpha / 255.0)
             prev = QPointF(0, mid_y)
             for i, sample in enumerate(self.waveform):
-                pt = QPointF(i * step, mid_y - sample * (h * 0.42))
+                pt = QPointF(i * step, mid_y - sample * ((h - 60) * 0.42))
                 if i > 0:
                     painter.drawLine(prev, pt)
                 prev = pt
         painter.setOpacity(1.0)
 
     def _draw_radial(self, painter: QPainter, w: int, h: int):
-        cx, cy = w / 2.0, h / 2.0
+        cx, cy = w / 2.0, (h + 36) / 2.0
         bass = float(np.mean(self.levels[:8]))
-        base_r = min(w, h) * 0.18 + bass * 22.0
-        max_len = min(w, h) * 0.28
+        base_r = min(w, h - 50) * 0.18 + bass * 18.0
+        max_len = min(w, h - 50) * 0.25
 
-        # Center pulse ring
-        painter.setPen(QPen(QColor("#8b5cf6"), 2))
-        painter.setBrush(QBrush(QColor(139, 92, 246, 35)))
+        ring_col = QColor(96, 205, 255, 175) if self.dark_mode else QColor(0, 103, 192, 175)
+        fill_col = QColor(96, 205, 255, 22) if self.dark_mode else QColor(0, 103, 192, 18)
+        painter.setPen(QPen(ring_col, 1.5))
+        painter.setBrush(QBrush(fill_col))
         painter.drawEllipse(QPointF(cx, cy), base_r, base_r)
 
         for i in range(self.num_bars):
             angle = (i / self.num_bars) * 2 * math.pi - math.pi / 2
-            length = 6.0 + self.levels[i] * max_len
+            length = 5.0 + self.levels[i] * max_len
 
             x1 = cx + math.cos(angle) * (base_r + 6)
             y1 = cy + math.sin(angle) * (base_r + 6)
             x2 = cx + math.cos(angle) * (base_r + 6 + length)
             y2 = cy + math.sin(angle) * (base_r + 6 + length)
 
-            hue = int((200 + (i / self.num_bars) * 130) % 360)
-            color = QColor.fromHsv(hue, 210, 250)
-            pen = QPen(color, 3.5, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap)
+            t = i / self.num_bars
+            if self.dark_mode:
+                color = QColor(int(40 + 90 * t), int(165 + 65 * t), 255, 225)
+            else:
+                color = QColor(0, int(90 + 70 * t), int(175 + 60 * t), 225)
+            pen = QPen(color, 3.0, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap)
             painter.setPen(pen)
             painter.drawLine(QPointF(x1, y1), QPointF(x2, y2))
 
+class FluentSlider(QSlider):
+    """Windows 11 WinUI-style slider with a true antialiased circular thumb."""
 
-class AuraPlayer(QMainWindow):
-    def __init__(self):
+    def __init__(self, orientation=Qt.Orientation.Horizontal, dark_mode: bool = True, parent=None):
+        super().__init__(orientation, parent)
+        self.dark_mode = dark_mode
+        self._hovered = False
+        self.setFixedHeight(22)
+        self.setMouseTracking(True)
+
+    def enterEvent(self, event):
+        self._hovered = True
+        self.update()
+        super().enterEvent(event)
+
+    def leaveEvent(self, event):
+        self._hovered = False
+        self.update()
+        super().leaveEvent(event)
+
+    def paintEvent(self, event):
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+
+        w, h = self.width(), self.height()
+        cy = h / 2.0
+        outer_r = 9.0
+        inner_r = 5.5 if self._hovered else 4.8
+        track_h = 4.0
+
+        span = max(1, self.maximum() - self.minimum())
+        ratio = (self.value() - self.minimum()) / span
+        thumb_x = outer_r + ratio * max(0.0, w - 2 * outer_r)
+
+        accent = QColor("#60cdff") if self.dark_mode else QColor("#0067c0")
+        groove = QColor(255, 255, 255, 48) if self.dark_mode else QColor(0, 0, 0, 38)
+        outer_col = QColor("#454545") if self.dark_mode else QColor("#ffffff")
+        ring_border = QColor(255, 255, 255, 28) if self.dark_mode else QColor(0, 0, 0, 28)
+
+        painter.setPen(Qt.PenStyle.NoPen)
+
+        # Inactive groove
+        painter.setBrush(QBrush(groove))
+        painter.drawRoundedRect(QRectF(outer_r, cy - track_h / 2.0, w - 2 * outer_r, track_h), 2.0, 2.0)
+
+        # Active fill
+        painter.setBrush(QBrush(accent))
+        painter.drawRoundedRect(QRectF(outer_r, cy - track_h / 2.0, max(0.0, thumb_x - outer_r), track_h), 2.0, 2.0)
+
+        # Outer thumb circle
+        painter.setPen(QPen(ring_border, 1.0))
+        painter.setBrush(QBrush(outer_col))
+        painter.drawEllipse(QPointF(thumb_x, cy), outer_r, outer_r)
+
+        # Inner accent dot
+        painter.setPen(Qt.PenStyle.NoPen)
+        painter.setBrush(QBrush(accent))
+        painter.drawEllipse(QPointF(thumb_x, cy), inner_r, inner_r)
+
+class SpectrumPlayer(QMainWindow):
+    def __init__(self, app: QApplication):
         super().__init__()
-        self.setWindowTitle("AURA — Native Music Player")
-        self.resize(980, 620)
+        self.app = app
+        self.setWindowTitle("Spectrum")
+        self.resize(1020, 650)
         self.setAcceptDrops(True)
+
+        self.dark_mode = is_system_dark_mode(app)
+        self.backdrop_type = 2  # Mica
+        self.mica_active = False
+
+        if sys.platform == "win32" and sys.getwindowsversion().build >= 22000:
+            self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground, True)
+            self.mica_active = apply_windows_mica(int(self.winId()), dark=self.dark_mode, backdrop_type=self.backdrop_type)
 
         self.engine = AudioEngine()
         self.playlist: list[str] = []
         self.current_index: int = -1
+        self.current_art_bytes: bytes | None = None
         self.is_seeking: bool = False
 
         self._build_ui()
-        self._apply_styles()
+        self._apply_mica_styles()
+        self._refresh_transport_icons()
         self._setup_shortcuts()
 
-        # 60 FPS visualizer & transport UI loop
+        if hasattr(app.styleHints(), "colorSchemeChanged"):
+            app.styleHints().colorSchemeChanged.connect(self._on_system_theme_changed)
+
         self.timer = QTimer(self)
         self.timer.setInterval(16)
         self.timer.timeout.connect(self._on_tick)
@@ -313,70 +624,99 @@ class AuraPlayer(QMainWindow):
 
     def _build_ui(self):
         central = QWidget()
+        central.setObjectName("RootContainer")
         self.setCentralWidget(central)
+
         root = QVBoxLayout(central)
-        root.setContentsMargins(16, 16, 16, 16)
+        root.setContentsMargins(16, 12, 16, 16)
         root.setSpacing(12)
 
-        # Top Bar
+        # Top Command Bar
         top_bar = QHBoxLayout()
-        title = QLabel("AURA")
-        title.setFont(QFont("SansSerif", 16, QFont.Weight.Bold))
-        title.setStyleSheet("color: #f8fafc; letter-spacing: 3px;")
+        top_bar.setSpacing(8)
+        top_bar.addStretch()
+
+        if self.mica_active and sys.getwindowsversion().build >= 22621:
+            self.material_combo = QComboBox()
+            self.material_combo.addItems(["Mica", "Mica Alt", "Acrylic"])
+            self.material_combo.currentTextChanged.connect(self._change_material)
+            top_bar.addWidget(self.material_combo)
 
         self.mode_combo = QComboBox()
         self.mode_combo.addItems(["Spectrum Bars", "Waveform", "Radial Pulse"])
         self.mode_combo.currentTextChanged.connect(self._change_viz_mode)
 
-        add_files_btn = QPushButton("+ Add Audio")
+        add_files_btn = QPushButton("Open files")
         add_files_btn.clicked.connect(self._open_files)
 
-        add_folder_btn = QPushButton("+ Add Folder")
+        add_folder_btn = QPushButton("Open folder")
         add_folder_btn.clicked.connect(self._open_folder)
 
-        top_bar.addWidget(title)
-        top_bar.addStretch()
-        top_bar.addWidget(QLabel("Visualizer:"))
         top_bar.addWidget(self.mode_combo)
         top_bar.addWidget(add_files_btn)
         top_bar.addWidget(add_folder_btn)
         root.addLayout(top_bar)
 
-        # Main Area: Visualizer + Playlist Splitter
+        # Main Layered Cards (Visualizer + Playlist)
         splitter = QSplitter(Qt.Orientation.Horizontal)
+        splitter.setHandleWidth(8)
 
-        self.visualizer = VisualizerWidget(self.engine)
-        viz_frame = QFrame()
-        viz_frame.setObjectName("Card")
-        viz_layout = QVBoxLayout(viz_frame)
-        viz_layout.setContentsMargins(0, 0, 0, 0)
+        self.visualizer = VisualizerWidget(self.engine, dark_mode=self.dark_mode)
+        viz_card = QFrame()
+        viz_card.setObjectName("MicaCard")
+        viz_layout = QVBoxLayout(viz_card)
+        viz_layout.setContentsMargins(1, 1, 1, 1)
         viz_layout.addWidget(self.visualizer)
 
-        playlist_frame = QFrame()
-        playlist_frame.setObjectName("Card")
-        pl_layout = QVBoxLayout(playlist_frame)
-        pl_layout.setContentsMargins(10, 10, 10, 10)
-        pl_header = QLabel("PLAYLIST  (Drag & drop audio files)")
-        pl_header.setStyleSheet("color: #94a3b8; font-size: 11px; font-weight: bold;")
+        playlist_card = QFrame()
+        playlist_card.setObjectName("MicaCard")
+        pl_layout = QVBoxLayout(playlist_card)
+        pl_layout.setContentsMargins(12, 12, 12, 12)
+        pl_layout.setSpacing(8)
+
+        pl_header_row = QHBoxLayout()
+        pl_header_row.setContentsMargins(0, 0, 0, 0)
+
+        pl_header = QLabel("Play queue")
+        pl_header.setObjectName("SectionHeader")
+
+        add_to_queue_btn = QPushButton("+")
+        add_to_queue_btn.setFixedSize(26, 26)
+        add_to_queue_btn.setToolTip("Add songs to current queue")
+        add_to_queue_btn.setStyleSheet("padding: 0px; font-size: 15px; font-weight: 600;")
+        add_to_queue_btn.clicked.connect(self._append_files)
+
+        pl_header_row.addWidget(pl_header)
+        pl_header_row.addStretch()
+        pl_header_row.addWidget(add_to_queue_btn)
+
         self.list_widget = QListWidget()
         self.list_widget.itemDoubleClicked.connect(self._on_track_double_click)
-        pl_layout.addWidget(pl_header)
+        pl_layout.addLayout(pl_header_row)
         pl_layout.addWidget(self.list_widget)
 
-        splitter.addWidget(viz_frame)
-        splitter.addWidget(playlist_frame)
-        splitter.setSizes([660, 280])
+        splitter.addWidget(viz_card)
+        splitter.addWidget(playlist_card)
+        splitter.setSizes([700, 280])
         root.addWidget(splitter, stretch=1)
 
-        # Now Playing + Seek Bar
-        self.track_label = QLabel("No track loaded — drop MP3, FLAC, WAV, or OGG files here")
-        self.track_label.setStyleSheet("color: #e2e8f0; font-size: 13px; font-weight: 600;")
-        root.addWidget(self.track_label)
+        # Bottom Transport Deck
+        deck = QFrame()
+        deck.setObjectName("MicaDeck")
+        deck_layout = QVBoxLayout(deck)
+        deck_layout.setContentsMargins(16, 12, 16, 12)
+        deck_layout.setSpacing(10)
 
+        # Seek Row
         seek_row = QHBoxLayout()
+        seek_row.setSpacing(10)
         self.time_cur = QLabel("0:00")
+        self.time_cur.setObjectName("TimeLabel")
         self.time_tot = QLabel("0:00")
-        self.seek_slider = QSlider(Qt.Orientation.Horizontal)
+        self.time_tot.setObjectName("TimeLabel")
+        self.time_tot.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
+
+        self.seek_slider = FluentSlider(Qt.Orientation.Horizontal, dark_mode=self.dark_mode)
         self.seek_slider.setRange(0, 1000)
         self.seek_slider.sliderPressed.connect(lambda: setattr(self, "is_seeking", True))
         self.seek_slider.sliderReleased.connect(self._on_seek_release)
@@ -384,100 +724,270 @@ class AuraPlayer(QMainWindow):
         seek_row.addWidget(self.time_cur)
         seek_row.addWidget(self.seek_slider)
         seek_row.addWidget(self.time_tot)
-        root.addLayout(seek_row)
+        deck_layout.addLayout(seek_row)
 
-        # Transport Controls
-        controls = QHBoxLayout()
-        self.prev_btn = QPushButton("⏮")
-        self.play_btn = QPushButton("▶")
-        self.play_btn.setObjectName("PrimaryBtn")
-        self.next_btn = QPushButton("⏭")
+        # Bottom Row: [Album Art + Track Info]  [Transport Controls]  [Volume]
+        bottom_row = QHBoxLayout()
+        bottom_row.setSpacing(12)
+
+        meta_row = QHBoxLayout()
+        meta_row.setSpacing(12)
+
+        self.art_label = QLabel()
+        self.art_label.setFixedSize(52, 52)
+        self.art_label.setPixmap(make_rounded_pixmap(None, 52, 6, self.dark_mode))
+
+        text_col = QVBoxLayout()
+        text_col.setSpacing(2)
+        text_col.setAlignment(Qt.AlignmentFlag.AlignVCenter)
+        self.track_label = QLabel("Drop MP3, FLAC, WAV, or OGG files")
+        self.track_label.setObjectName("TrackTitle")
+        self.track_label.setMaximumWidth(280)
+        self.artist_label = QLabel("Ready to play")
+        self.artist_label.setObjectName("ArtistSubtitle")
+        self.artist_label.setMaximumWidth(280)
+        text_col.addWidget(self.track_label)
+        text_col.addWidget(self.artist_label)
+
+        meta_row.addWidget(self.art_label)
+        meta_row.addLayout(text_col)
+
+        # Center: Minimal transparent vector icon buttons
+        controls_row = QHBoxLayout()
+        controls_row.setSpacing(10)
+
+        self.prev_btn = QPushButton()
+        self.prev_btn.setObjectName("IconBtn")
+        self.prev_btn.setFixedSize(36, 36)
+        self.prev_btn.setIconSize(QSize(18, 18))
+
+        self.play_btn = QPushButton()
+        self.play_btn.setObjectName("PlayIconBtn")
+        self.play_btn.setFixedSize(42, 42)
+        self.play_btn.setIconSize(QSize(24, 24))
+
+        self.next_btn = QPushButton()
+        self.next_btn.setObjectName("IconBtn")
+        self.next_btn.setFixedSize(36, 36)
+        self.next_btn.setIconSize(QSize(18, 18))
 
         self.prev_btn.clicked.connect(self._prev_track)
         self.play_btn.clicked.connect(self._toggle_play)
         self.next_btn.clicked.connect(self._next_track)
 
-        vol_label = QLabel("Vol")
-        self.vol_slider = QSlider(Qt.Orientation.Horizontal)
+        controls_row.addWidget(self.prev_btn)
+        controls_row.addWidget(self.play_btn)
+        controls_row.addWidget(self.next_btn)
+
+        # Right: Volume
+        vol_row = QHBoxLayout()
+        vol_row.setSpacing(8)
+        vol_icon = QLabel("Vol")
+        vol_icon.setObjectName("TimeLabel")
+        self.vol_slider = FluentSlider(Qt.Orientation.Horizontal, dark_mode=self.dark_mode)
         self.vol_slider.setRange(0, 100)
         self.vol_slider.setValue(80)
-        self.vol_slider.setFixedWidth(130)
+        self.vol_slider.setFixedWidth(115)
         self.vol_slider.valueChanged.connect(lambda v: self.engine.set_volume(v / 100.0))
+        vol_row.addWidget(vol_icon)
+        vol_row.addWidget(self.vol_slider)
 
-        controls.addStretch()
-        controls.addWidget(self.prev_btn)
-        controls.addWidget(self.play_btn)
-        controls.addWidget(self.next_btn)
-        controls.addStretch()
-        controls.addWidget(vol_label)
-        controls.addWidget(self.vol_slider)
-        root.addLayout(controls)
+        bottom_row.addLayout(meta_row, stretch=1)
+        bottom_row.addLayout(controls_row)
+        bottom_row.addStretch(1)
+        bottom_row.addLayout(vol_row)
+        deck_layout.addLayout(bottom_row)
 
-    def _apply_styles(self):
-        self.setStyleSheet("""
-            QMainWindow, QWidget {
-                background-color: #0b0e14;
-                color: #cbd5e1;
-                font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
-            }
-            #Card {
-                background-color: #111622;
-                border: 1px solid #1e293b;
-                border-radius: 10px;
-            }
-            QPushButton {
-                background-color: #1e293b;
-                color: #f1f5f9;
-                border: 1px solid #334155;
-                border-radius: 8px;
-                padding: 7px 14px;
+        root.addWidget(deck)
+
+    def _refresh_transport_icons(self):
+        self.prev_btn.setIcon(make_transport_icon("prev", self.dark_mode, 18))
+        self.next_btn.setIcon(make_transport_icon("next", self.dark_mode, 18))
+        kind = "pause" if self.engine.is_playing else "play"
+        self.play_btn.setIcon(make_transport_icon(kind, self.dark_mode, 24))
+
+    def _on_system_theme_changed(self, _scheme=None):
+        self.dark_mode = is_system_dark_mode(self.app)
+        self.visualizer.dark_mode = self.dark_mode
+        if self.mica_active:
+            apply_windows_mica(int(self.winId()), dark=self.dark_mode, backdrop_type=self.backdrop_type)
+        self._apply_mica_styles()
+        self._refresh_transport_icons()
+        self.art_label.setPixmap(make_rounded_pixmap(self.current_art_bytes, 52, 6, self.dark_mode))
+        self.seek_slider.dark_mode = self.dark_mode
+        self.vol_slider.dark_mode = self.dark_mode
+
+    def _apply_mica_styles(self):
+        if self.dark_mode:
+            root_bg = "transparent" if self.mica_active else "#202020"
+            fg = "#ffffff"
+            fg_sub = "rgba(255, 255, 255, 165)"
+            card_bg = "rgba(255, 255, 255, 12)"
+            deck_bg = "rgba(255, 255, 255, 15)"
+            border = "rgba(255, 255, 255, 20)"
+            border_top = "rgba(255, 255, 255, 30)"
+            btn_bg = "rgba(255, 255, 255, 15)"
+            btn_hover = "rgba(255, 255, 255, 24)"
+            btn_press = "rgba(255, 255, 255, 10)"
+            icon_hover = "rgba(255, 255, 255, 16)"
+            accent = "#60cdff"
+            popup_bg = "#2c2c2c"
+            groove = "rgba(255, 255, 255, 45)"
+            handle_border = "#3a3a3a"
+            scroll_handle = "rgba(255, 255, 255, 55)"
+        else:
+            root_bg = "transparent" if self.mica_active else "#f3f3f3"
+            fg = "#1a1a1a"
+            fg_sub = "rgba(0, 0, 0, 145)"
+            card_bg = "rgba(255, 255, 255, 175)"
+            deck_bg = "rgba(255, 255, 255, 195)"
+            border = "rgba(0, 0, 0, 18)"
+            border_top = "rgba(255, 255, 255, 220)"
+            btn_bg = "rgba(255, 255, 255, 185)"
+            btn_hover = "rgba(255, 255, 255, 230)"
+            btn_press = "rgba(0, 0, 0, 12)"
+            icon_hover = "rgba(0, 0, 0, 14)"
+            accent = "#0067c0"
+            popup_bg = "#f9f9f9"
+            groove = "rgba(0, 0, 0, 35)"
+            handle_border = "#ffffff"
+            scroll_handle = "rgba(0, 0, 0, 60)"
+
+        self.setStyleSheet(f"""
+            QMainWindow, #RootContainer {{
+                background-color: {root_bg};
+                color: {fg};
+                font-family: "Segoe UI Variable", "Segoe UI", -apple-system, BlinkMacSystemFont, sans-serif;
                 font-size: 13px;
-            }
-            QPushButton:hover { background-color: #334155; }
-            #PrimaryBtn {
-                background-color: #7c3aed;
-                border-color: #8b5cf6;
-                font-size: 15px;
-                min-width: 52px;
-            }
-            #PrimaryBtn:hover { background-color: #8b5cf6; }
-            QComboBox {
-                background-color: #1e293b;
-                border: 1px solid #334155;
-                border-radius: 6px;
+            }}
+            QLabel {{
+                background: transparent;
+                color: {fg};
+            }}
+            #SectionHeader {{
+                font-size: 13px;
+                font-weight: 600;
+                color: {fg};
+            }}
+            #TrackTitle {{
+                font-size: 14px;
+                font-weight: 600;
+                color: {fg};
+            }}
+            #ArtistSubtitle {{
+                font-size: 12px;
+                color: {fg_sub};
+            }}
+            #TimeLabel {{
+                font-size: 11px;
+                color: {fg_sub};
+                min-width: 38px;
+            }}
+            #MicaCard {{
+                background-color: {card_bg};
+                border: 1px solid {border};
+                border-top: 1px solid {border_top};
+                border-radius: 8px;
+            }}
+            #MicaDeck {{
+                background-color: {deck_bg};
+                border: 1px solid {border};
+                border-top: 1px solid {border_top};
+                border-radius: 8px;
+            }}
+            QPushButton {{
+                background-color: {btn_bg};
+                color: {fg};
+                border: 1px solid {border};
+                border-top: 1px solid {border_top};
+                border-radius: 5px;
+                padding: 5px 12px;
+                font-size: 13px;
+            }}
+            QPushButton:hover {{ background-color: {btn_hover}; }}
+            QPushButton:pressed {{ background-color: {btn_press}; }}
+            /* Flat transparent Mica transport buttons */
+            #IconBtn {{
+                background-color: transparent;
+                border: none;
+                border-radius: 18px;
+                padding: 0px;
+            }}
+            #IconBtn:hover {{ background-color: {icon_hover}; }}
+            #IconBtn:pressed {{ background-color: {btn_press}; }}
+            #PlayIconBtn {{
+                background-color: transparent;
+                border: none;
+                border-radius: 21px;
+                padding: 0px;
+            }}
+            #PlayIconBtn:hover {{ background-color: {icon_hover}; }}
+            #PlayIconBtn:pressed {{ background-color: {btn_press}; }}
+            QComboBox {{
+                background-color: {btn_bg};
+                color: {fg};
+                border: 1px solid {border};
+                border-top: 1px solid {border_top};
+                border-radius: 5px;
                 padding: 5px 10px;
-                color: #f1f5f9;
-            }
-            QListWidget {
+                min-width: 110px;
+            }}
+            QComboBox:hover {{ background-color: {btn_hover}; }}
+            QComboBox::drop-down {{ border: none; width: 20px; }}
+            QComboBox QAbstractItemView {{
+                background-color: {popup_bg};
+                color: {fg};
+                border: 1px solid {border};
+                border-radius: 6px;
+                selection-background-color: {btn_hover};
+                outline: none;
+                padding: 4px;
+            }}
+            QListWidget {{
                 background-color: transparent;
                 border: none;
                 outline: none;
-            }
-            QListWidget::item {
-                padding: 8px;
-                border-radius: 6px;
-            }
-            QListWidget::item:selected {
-                background-color: #312e81;
-                color: #ffffff;
-            }
-            QSlider::groove:horizontal {
-                height: 5px;
-                background: #1e293b;
-                border-radius: 3px;
-            }
-            QSlider::handle:horizontal {
-                width: 14px;
-                height: 14px;
-                margin: -5px 0;
-                border-radius: 7px;
-                background: #a78bfa;
-            }
-            QSlider::sub-page:horizontal {
-                background: #8b5cf6;
-                border-radius: 3px;
-            }
+            }}
+            QListWidget::item {{
+                color: {fg};
+                padding: 8px 10px;
+                margin: 1px 0px;
+                border-radius: 5px;
+                border-left: 3px solid transparent;
+            }}
+            QListWidget::item:hover {{ background-color: {btn_bg}; }}
+            QListWidget::item:selected {{
+                background-color: {btn_hover};
+                color: {fg};
+                border-left: 3px solid {accent};
+            }}
+            QSlider::groove:horizontal {{
+                height: 4px;
+                background: {groove};
+                border-radius: 2px;
+            }}
+            QSlider::sub-page:horizontal {{
+                background: {accent};
+                border-radius: 2px;
+            }}
+            QSlider::handle:horizontal {{
+                background: {accent};
+                border: 4px solid {handle_border};
+                width: 10px;
+                height: 10px;
+                margin: -7px 0;
+                border-radius: 9px;
+            }}
+            QSplitter::handle {{ background: transparent; }}
+            QScrollBar:vertical {{ background: transparent; width: 6px; margin: 2px; }}
+            QScrollBar::handle:vertical {{ background: {scroll_handle}; border-radius: 3px; min-height: 24px; }}
+            QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical {{ height: 0px; }}
         """)
+
+    def _change_material(self, name: str):
+        mapping = {"Mica": 2, "Acrylic": 3, "Mica Alt": 4}
+        self.backdrop_type = mapping.get(name, 2)
+        apply_windows_mica(int(self.winId()), dark=self.dark_mode, backdrop_type=self.backdrop_type)
 
     def _setup_shortcuts(self):
         QShortcut(QKeySequence(Qt.Key.Key_Space), self, self._toggle_play)
@@ -487,37 +997,59 @@ class AuraPlayer(QMainWindow):
         QShortcut(QKeySequence(Qt.Key.Key_Down), self, lambda: self.vol_slider.setValue(max(0, self.vol_slider.value() - 5)))
 
     # --- File & Drag-and-Drop Handling ---
-    def _add_paths(self, paths: list[str]):
-        added = False
+    def _add_paths(self, paths: list[str], replace: bool = False):
+        new_files: list[str] = []
         for p in paths:
             if os.path.isdir(p):
                 for root_dir, _, files in os.walk(p):
                     for f in sorted(files):
                         full = os.path.join(root_dir, f)
                         if os.path.splitext(full)[1].lower() in SUPPORTED_EXTS:
-                            self.playlist.append(full)
-                            self.list_widget.addItem(os.path.basename(full))
-                            added = True
+                            new_files.append(full)
             elif os.path.splitext(p)[1].lower() in SUPPORTED_EXTS:
-                self.playlist.append(p)
-                self.list_widget.addItem(os.path.basename(p))
+                new_files.append(p)
+
+        if not new_files:
+            return
+
+        if replace:
+            self.playlist.clear()
+            self.list_widget.clear()
+            self.current_index = -1
+
+        existing = {os.path.normpath(x) for x in self.playlist}
+        added = False
+        for full in new_files:
+            norm = os.path.normpath(full)
+            if norm not in existing:
+                existing.add(norm)
+                self.playlist.append(full)
+                self.list_widget.addItem(os.path.basename(full))
                 added = True
 
-        if added and self.current_index == -1:
+        if added and (replace or self.current_index == -1):
             self._play_index(0)
 
     def _open_files(self):
         files, _ = QFileDialog.getOpenFileNames(
-            self, "Select Audio Files", "",
+            self, "Open Audio Files", "",
             "Audio Files (*.mp3 *.wav *.flac *.ogg *.aiff *.aif)"
         )
         if files:
-            self._add_paths(files)
+            self._add_paths(files, replace=True)
 
     def _open_folder(self):
-        folder = QFileDialog.getExistingDirectory(self, "Select Music Folder")
+        folder = QFileDialog.getExistingDirectory(self, "Open Music Folder")
         if folder:
-            self._add_paths([folder])
+            self._add_paths([folder], replace=True)
+
+    def _append_files(self):
+        files, _ = QFileDialog.getOpenFileNames(
+            self, "Add Songs to Queue", "",
+            "Audio Files (*.mp3 *.wav *.flac *.ogg *.aiff *.aif)"
+        )
+        if files:
+            self._add_paths(files, replace=False)
 
     def dragEnterEvent(self, event: QDragEnterEvent):
         if event.mimeData().hasUrls():
@@ -537,8 +1069,13 @@ class AuraPlayer(QMainWindow):
         try:
             self.engine.load(path)
             self.engine.play()
-            self.track_label.setText(os.path.basename(path))
-            self.play_btn.setText("⏸")
+
+            title, artist, art_bytes = extract_metadata(path)
+            self.current_art_bytes = art_bytes
+            self.track_label.setText(title)
+            self.artist_label.setText(artist)
+            self.art_label.setPixmap(make_rounded_pixmap(art_bytes, 52, 6, self.dark_mode))
+            self._refresh_transport_icons()
         except Exception as e:
             self.track_label.setText(f"Could not load file: {e}")
 
@@ -550,7 +1087,7 @@ class AuraPlayer(QMainWindow):
             self._play_index(0)
             return
         self.engine.toggle()
-        self.play_btn.setText("⏸" if self.engine.is_playing else "▶")
+        self._refresh_transport_icons()
 
     def _next_track(self):
         if self.playlist:
@@ -598,6 +1135,6 @@ class AuraPlayer(QMainWindow):
 
 if __name__ == "__main__":
     app = QApplication(sys.argv)
-    window = AuraPlayer()
+    window = SpectrumPlayer(app)
     window.show()
     sys.exit(app.exec())
