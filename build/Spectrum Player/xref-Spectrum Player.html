@@ -262,6 +262,7 @@ imports:
  &#8226;   <a href="#threading">threading</a>
  &#8226;   <a href="#traceback">traceback</a>
  &#8226;   <a href="#types">types</a>
+ &#8226;   <a href="#visualizers">visualizers</a>
  &#8226;   <a href="#warnings">warnings</a>
  &#8226;   <a href="#weakref">weakref</a>
  &#8226;   <a href="#winreg">winreg</a>
@@ -332,7 +333,8 @@ imported by:
   <a target="code" href="///D:/GitHub/spectrum-player/.venv/Lib/site-packages/PyQt6/__init__.py" type="text/plain"><tt>PyQt6</tt></a>
 <span class="moduletype">Package</span>  <div class="import">
 imports:
-    <a href="#PyQt6.QtGui">PyQt6.QtGui</a>
+    <a href="#PyQt6.QtCore">PyQt6.QtCore</a>
+ &#8226;   <a href="#PyQt6.QtGui">PyQt6.QtGui</a>
  &#8226;   <a href="#PyQt6.sip">PyQt6.sip</a>
  &#8226;   <a href="#os">os</a>
  &#8226;   <a href="#pkgutil">pkgutil</a>
@@ -365,7 +367,8 @@ imports:
   </div>
   <div class="import">
 imported by:
-    <a href="#PyQt6.QtGui">PyQt6.QtGui</a>
+    <a href="#PyQt6">PyQt6</a>
+ &#8226;   <a href="#PyQt6.QtGui">PyQt6.QtGui</a>
  &#8226;   <a href="#PyQt6.QtWidgets">PyQt6.QtWidgets</a>
  &#8226;   <a href="#spectrum-player.py">spectrum-player.py</a>
 
@@ -391,6 +394,7 @@ imported by:
     <a href="#PyQt6">PyQt6</a>
  &#8226;   <a href="#PyQt6.QtWidgets">PyQt6.QtWidgets</a>
  &#8226;   <a href="#spectrum-player.py">spectrum-player.py</a>
+ &#8226;   <a href="#visualizers.base">visualizers.base</a>
 
   </div>
 
@@ -1546,6 +1550,7 @@ imported by:
  &#8226;   <a href="#spectrum-player.py">spectrum-player.py</a>
  &#8226;   <a href="#typing">typing</a>
  &#8226;   <a href="#typing_extensions">typing_extensions</a>
+ &#8226;   <a href="#visualizers.base">visualizers.base</a>
 
   </div>
 
@@ -3536,6 +3541,7 @@ imports:
   <div class="import">
 imported by:
     <a href="#pprint">pprint</a>
+ &#8226;   <a href="#visualizers.base">visualizers.base</a>
 
   </div>
 
@@ -7341,6 +7347,7 @@ imported by:
  &#8226;   <a href="#importlib.util">importlib.util</a>
  &#8226;   <a href="#inspect">inspect</a>
  &#8226;   <a href="#pkgutil">pkgutil</a>
+ &#8226;   <a href="#visualizers.registry">visualizers.registry</a>
 
   </div>
 
@@ -10735,6 +10742,7 @@ imported by:
  &#8226;   <a href="#sounddevice">sounddevice</a>
  &#8226;   <a href="#soundfile">soundfile</a>
  &#8226;   <a href="#spectrum-player.py">spectrum-player.py</a>
+ &#8226;   <a href="#visualizers.base">visualizers.base</a>
 
   </div>
 
@@ -17433,6 +17441,7 @@ imported by:
  &#8226;   <a href="#pydoc">pydoc</a>
  &#8226;   <a href="#pyi_rth_pkgutil.py">pyi_rth_pkgutil.py</a>
  &#8226;   <a href="#runpy">runpy</a>
+ &#8226;   <a href="#visualizers.registry">visualizers.registry</a>
 
   </div>
 
@@ -19322,6 +19331,7 @@ imported by:
  &#8226;   <a href="#pdb">pdb</a>
  &#8226;   <a href="#soundfile">soundfile</a>
  &#8226;   <a href="#typing_extensions">typing_extensions</a>
+ &#8226;   <a href="#visualizers.registry">visualizers.registry</a>
 
   </div>
 
@@ -19780,6 +19790,66 @@ imports:
 imported by:
     <a href="#urllib.error">urllib.error</a>
  &#8226;   <a href="#urllib.request">urllib.request</a>
+
+  </div>
+
+</div>
+
+<div class="node">
+  <a name="visualizers"></a>
+  <a target="code" href="///D:/GitHub/spectrum-player/visualizers/__init__.py" type="text/plain"><tt>visualizers</tt></a>
+<span class="moduletype">Package</span>  <div class="import">
+imports:
+    <a href="#visualizers.base">visualizers.base</a>
+ &#8226;   <a href="#visualizers.registry">visualizers.registry</a>
+
+  </div>
+  <div class="import">
+imported by:
+    <a href="#spectrum-player.py">spectrum-player.py</a>
+ &#8226;   <a href="#visualizers.base">visualizers.base</a>
+ &#8226;   <a href="#visualizers.registry">visualizers.registry</a>
+
+  </div>
+
+</div>
+
+<div class="node">
+  <a name="visualizers.base"></a>
+  <a target="code" href="///D:/GitHub/spectrum-player/visualizers/base.py" type="text/plain"><tt>visualizers.base</tt></a>
+<span class="moduletype">SourceModule</span>  <div class="import">
+imports:
+    <a href="#PyQt6.QtGui">PyQt6.QtGui</a>
+ &#8226;   <a href="#abc">abc</a>
+ &#8226;   <a href="#dataclasses">dataclasses</a>
+ &#8226;   <a href="#numpy">numpy</a>
+ &#8226;   <a href="#visualizers">visualizers</a>
+
+  </div>
+  <div class="import">
+imported by:
+    <a href="#visualizers">visualizers</a>
+ &#8226;   <a href="#visualizers.registry">visualizers.registry</a>
+
+  </div>
+
+</div>
+
+<div class="node">
+  <a name="visualizers.registry"></a>
+  <a target="code" href="///D:/GitHub/spectrum-player/visualizers/registry.py" type="text/plain"><tt>visualizers.registry</tt></a>
+<span class="moduletype">SourceModule</span>  <div class="import">
+imports:
+    <a href="#importlib">importlib</a>
+ &#8226;   <a href="#pkgutil">pkgutil</a>
+ &#8226;   <a href="#typing">typing</a>
+ &#8226;   <a href="#visualizers">visualizers</a>
+ &#8226;   <a href="#visualizers.base">visualizers.base</a>
+
+  </div>
+  <div class="import">
+imported by:
+    <a href="#visualizers">visualizers</a>
 
   </div>
 

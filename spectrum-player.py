@@ -7,6 +7,7 @@ import threading
 import numpy as np
 import sounddevice as sd
 import soundfile as sf
+from visualizers import AudioFrame, BaseVisualizer, get_visualizer_names, create_visualizer #Importing visualizer library
 
 try:
     import mutagen
@@ -362,25 +363,38 @@ class AudioEngine:
 
 
 class VisualizerWidget(QWidget):
-    """60 FPS translucent Fluent-styled visualizer with overlaid Spectrum title."""
+    """60 FPS host canvas that feeds AudioFrame snapshots to the active visualizer plugin."""
 
     def __init__(self, engine: AudioEngine, dark_mode: bool = True, parent=None):
         super().__init__(parent)
         self.engine = engine
         self.dark_mode = dark_mode
-        self.mode = "Spectrum Bars"
         self.num_bars = 56
         self.levels = np.zeros(self.num_bars, dtype=np.float32)
         self.peaks = np.zeros(self.num_bars, dtype=np.float32)
-        self.waveform = np.zeros(512, dtype=np.float32)
         self.window = np.hanning(2048).astype(np.float32)
+
+        names = get_visualizer_names()
+        self.active_viz: BaseVisualizer = create_visualizer(names[0])
+        self._last_frame = AudioFrame(
+            samples=np.zeros(2048, dtype=np.float32),
+            waveform=np.zeros(512, dtype=np.float32),
+            levels=self.levels,
+            peaks=self.peaks,
+            bass=0.0, mid=0.0, treble=0.0,
+            samplerate=44100,
+            dark_mode=dark_mode,
+        )
         self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground)
         self.setMinimumHeight(300)
 
+    def set_visualizer(self, name: str) -> None:
+        self.active_viz = create_visualizer(name)
+        self.active_viz.reset()
+        self.update()
+
     def update_frame(self):
         samples = self.engine.get_samples(2048)
-        self.waveform = samples[-512:]
-
         fft = np.abs(np.fft.rfft(samples * self.window))
         sr = self.engine.samplerate
         freqs = np.fft.rfftfreq(len(samples), d=1.0 / sr)
@@ -392,8 +406,7 @@ class VisualizerWidget(QWidget):
             mask = (freqs >= edges[i]) & (freqs < edges[i + 1])
             if np.any(mask):
                 mag = np.mean(fft[mask])
-                val = math.log1p(mag * 1.8) / 4.2
-                new_levels[i] = min(1.0, val)
+                new_levels[i] = min(1.0, math.log1p(mag * 1.8) / 4.2)
 
         for i in range(self.num_bars):
             if new_levels[i] > self.levels[i]:
@@ -406,23 +419,29 @@ class VisualizerWidget(QWidget):
             else:
                 self.peaks[i] = max(0.0, self.peaks[i] - 0.012)
 
+        self._last_frame = AudioFrame(
+            samples=samples,
+            waveform=samples[-512:],
+            levels=self.levels,
+            peaks=self.peaks,
+            bass=float(np.mean(self.levels[:10])),
+            mid=float(np.mean(self.levels[10:34])),
+            treble=float(np.mean(self.levels[34:])),
+            samplerate=sr,
+            dark_mode=self.dark_mode,
+        )
         self.update()
 
     def paintEvent(self, event):
         painter = QPainter(self)
         painter.setRenderHint(QPainter.RenderHint.Antialiasing)
-
         w, h = self.width(), self.height()
 
         wash = QColor(0, 0, 0, 36) if self.dark_mode else QColor(255, 255, 255, 65)
         painter.fillRect(0, 0, w, h, wash)
 
-        if self.mode == "Spectrum Bars":
-            self._draw_bars(painter, w, h)
-        elif self.mode == "Waveform":
-            self._draw_waveform(painter, w, h)
-        elif self.mode == "Radial Pulse":
-            self._draw_radial(painter, w, h)
+        self._last_frame.dark_mode = self.dark_mode
+        self.active_viz.render(painter, w, h, self._last_frame)
 
         title_color = QColor(255, 255, 255, 235) if self.dark_mode else QColor(20, 20, 20, 225)
         painter.setPen(title_color)
@@ -430,103 +449,6 @@ class VisualizerWidget(QWidget):
         font.setLetterSpacing(QFont.SpacingType.AbsoluteSpacing, 1.2)
         painter.setFont(font)
         painter.drawText(QRectF(0, 14, w, 36), Qt.AlignmentFlag.AlignHCenter | Qt.AlignmentFlag.AlignTop, "Spectrum")
-
-    def _draw_bars(self, painter: QPainter, w: int, h: int):
-        margin_x = 24
-        top_margin = 62
-        bottom_margin = 24
-        usable_w = w - 2 * margin_x
-        usable_h = max(40, h - top_margin - bottom_margin)
-        gap = 4
-        bar_w = max(2.0, (usable_w - gap * (self.num_bars - 1)) / self.num_bars)
-
-        grad = QLinearGradient(0, h - bottom_margin, 0, top_margin)
-        if self.dark_mode:
-            grad.setColorAt(0.0, QColor(0, 120, 212, 215))
-            grad.setColorAt(0.55, QColor(96, 205, 255, 235))
-            grad.setColorAt(1.0, QColor(180, 234, 255, 250))
-            peak_color = QColor(255, 255, 255, 215)
-        else:
-            grad.setColorAt(0.0, QColor(0, 90, 158, 225))
-            grad.setColorAt(0.55, QColor(0, 120, 212, 235))
-            grad.setColorAt(1.0, QColor(56, 178, 255, 245))
-            peak_color = QColor(0, 75, 140, 210)
-
-        painter.setPen(Qt.PenStyle.NoPen)
-
-        for i in range(self.num_bars):
-            x = margin_x + i * (bar_w + gap)
-            bar_h = max(3.0, self.levels[i] * usable_h)
-            y = h - bottom_margin - bar_h
-
-            painter.setBrush(QBrush(grad))
-            painter.drawRoundedRect(QRectF(x, y, bar_w, bar_h), 2.5, 2.5)
-
-            peak_y = h - bottom_margin - (self.peaks[i] * usable_h) - 4
-            painter.setBrush(QBrush(peak_color))
-            painter.drawRoundedRect(QRectF(x, min(peak_y, h - bottom_margin - 3), bar_w, 2.5), 1.2, 1.2)
-
-    def _draw_waveform(self, painter: QPainter, w: int, h: int):
-        mid_y = (h + 32) / 2.0
-        n = len(self.waveform)
-        step = w / max(1, n - 1)
-
-        line_col = QColor(255, 255, 255, 22) if self.dark_mode else QColor(0, 0, 0, 22)
-        painter.setPen(QPen(line_col, 1))
-        painter.drawLine(0, int(mid_y), w, int(mid_y))
-
-        grad = QLinearGradient(0, 0, w, 0)
-        if self.dark_mode:
-            grad.setColorAt(0.0, QColor("#0078d4"))
-            grad.setColorAt(0.5, QColor("#60cdff"))
-            grad.setColorAt(1.0, QColor("#99ebff"))
-        else:
-            grad.setColorAt(0.0, QColor("#004578"))
-            grad.setColorAt(0.5, QColor("#0067c0"))
-            grad.setColorAt(1.0, QColor("#0099bc"))
-
-        for width, alpha in [(5.5, 50), (2.0, 245)]:
-            pen = QPen(QBrush(grad), width)
-            pen.setCapStyle(Qt.PenCapStyle.RoundCap)
-            painter.setPen(pen)
-            painter.setOpacity(alpha / 255.0)
-            prev = QPointF(0, mid_y)
-            for i, sample in enumerate(self.waveform):
-                pt = QPointF(i * step, mid_y - sample * ((h - 60) * 0.42))
-                if i > 0:
-                    painter.drawLine(prev, pt)
-                prev = pt
-        painter.setOpacity(1.0)
-
-    def _draw_radial(self, painter: QPainter, w: int, h: int):
-        cx, cy = w / 2.0, (h + 36) / 2.0
-        bass = float(np.mean(self.levels[:8]))
-        base_r = min(w, h - 50) * 0.18 + bass * 18.0
-        max_len = min(w, h - 50) * 0.25
-
-        ring_col = QColor(96, 205, 255, 175) if self.dark_mode else QColor(0, 103, 192, 175)
-        fill_col = QColor(96, 205, 255, 22) if self.dark_mode else QColor(0, 103, 192, 18)
-        painter.setPen(QPen(ring_col, 1.5))
-        painter.setBrush(QBrush(fill_col))
-        painter.drawEllipse(QPointF(cx, cy), base_r, base_r)
-
-        for i in range(self.num_bars):
-            angle = (i / self.num_bars) * 2 * math.pi - math.pi / 2
-            length = 5.0 + self.levels[i] * max_len
-
-            x1 = cx + math.cos(angle) * (base_r + 6)
-            y1 = cy + math.sin(angle) * (base_r + 6)
-            x2 = cx + math.cos(angle) * (base_r + 6 + length)
-            y2 = cy + math.sin(angle) * (base_r + 6 + length)
-
-            t = i / self.num_bars
-            if self.dark_mode:
-                color = QColor(int(40 + 90 * t), int(165 + 65 * t), 255, 225)
-            else:
-                color = QColor(0, int(90 + 70 * t), int(175 + 60 * t), 225)
-            pen = QPen(color, 3.0, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap)
-            painter.setPen(pen)
-            painter.drawLine(QPointF(x1, y1), QPointF(x2, y2))
 
 class FluentSlider(QSlider):
     """Windows 11 WinUI-style slider with a true antialiased circular thumb."""
@@ -643,7 +565,7 @@ class SpectrumPlayer(QMainWindow):
             top_bar.addWidget(self.material_combo)
 
         self.mode_combo = QComboBox()
-        self.mode_combo.addItems(["Spectrum Bars", "Waveform", "Radial Pulse"])
+        self.mode_combo.addItems(get_visualizer_names())
         self.mode_combo.currentTextChanged.connect(self._change_viz_mode)
 
         add_files_btn = QPushButton("Open files")
@@ -1104,7 +1026,7 @@ class SpectrumPlayer(QMainWindow):
         self.is_seeking = False
 
     def _change_viz_mode(self, mode: str):
-        self.visualizer.mode = mode
+        self.visualizer.set_visualizer(mode)
 
     @staticmethod
     def _fmt_time(sec: float) -> str:
