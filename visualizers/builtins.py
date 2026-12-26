@@ -88,7 +88,7 @@ class RadialPulseVisualizer(BaseVisualizer):
 
     def render(self, painter: QPainter, w: int, h: int, frame: AudioFrame) -> None:
         cx, cy = w / 2.0, (h + 36) / 2.0
-        num_bars = len(frame.levels)
+        n_side = len(frame.levels) // 2  # 28 bars per side = 56 total
         base_r = min(w, h - 50) * 0.18 + frame.bass * 18.0
         max_len = min(w, h - 50) * 0.25
 
@@ -98,20 +98,24 @@ class RadialPulseVisualizer(BaseVisualizer):
         painter.setBrush(QBrush(fill_col))
         painter.drawEllipse(QPointF(cx, cy), base_r, base_r)
 
-        for i in range(num_bars):
-            angle = (i / num_bars) * 2 * math.pi - math.pi / 2
-            length = 5.0 + float(frame.levels[i]) * max_len
+        for i in range(n_side):
+            lvl = 0.5 * (float(frame.levels[2 * i]) + float(frame.levels[2 * i + 1]))
+            length = 5.0 + lvl * max_len
+            offset = ((i + 0.5) / n_side) * math.pi
 
-            x1 = cx + math.cos(angle) * (base_r + 6)
-            y1 = cy + math.sin(angle) * (base_r + 6)
-            x2 = cx + math.cos(angle) * (base_r + 6 + length)
-            y2 = cy + math.sin(angle) * (base_r + 6 + length)
-
-            t = i / num_bars
+            t = i / max(1, n_side - 1)
             if frame.dark_mode:
                 color = QColor(int(40 + 90 * t), int(165 + 65 * t), 255, 225)
             else:
                 color = QColor(0, int(90 + 70 * t), int(175 + 60 * t), 225)
             pen = QPen(color, 3.0, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap)
             painter.setPen(pen)
-            painter.drawLine(QPointF(x1, y1), QPointF(x2, y2))
+
+            for sign in (1.0, -1.0):
+                angle = -math.pi / 2.0 + sign * offset
+                cos_a, sin_a = math.cos(angle), math.sin(angle)
+                x1 = cx + cos_a * (base_r + 6)
+                y1 = cy + sin_a * (base_r + 6)
+                x2 = cx + cos_a * (base_r + 6 + length)
+                y2 = cy + sin_a * (base_r + 6 + length)
+                painter.drawLine(QPointF(x1, y1), QPointF(x2, y2))

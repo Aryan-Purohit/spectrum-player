@@ -154,6 +154,13 @@ def make_transport_icon(kind: str, dark: bool = True, size: int = 24) -> QIcon:
         painter.drawPolygon(poly)
         painter.drawRoundedRect(QRectF(s * 0.69, s * 0.22, s * 0.11, s * 0.56), 1.0, 1.0)
 
+    elif kind == "plus":
+            c = s / 2.0
+            thick = s * 0.12
+            length = s * 0.64
+            painter.drawRoundedRect(QRectF(c - length / 2.0, c - thick / 2.0, length, thick), 1.0, 1.0)
+            painter.drawRoundedRect(QRectF(c - thick / 2.0, c - length / 2.0, thick, length), 1.0, 1.0)
+            
     painter.end()
     return QIcon(pm)
 
@@ -389,6 +396,8 @@ class VisualizerWidget(QWidget):
         self.levels = np.zeros(self.num_bars, dtype=np.float32)
         self.peaks = np.zeros(self.num_bars, dtype=np.float32)
         self.window = np.hanning(2048).astype(np.float32)
+        self.track_title = ""
+        self.track_artist = ""
 
         names = get_visualizer_names()
         self.active_viz: BaseVisualizer = create_visualizer(names[0])
@@ -457,6 +466,8 @@ class VisualizerWidget(QWidget):
             treble=float(np.mean(self.levels[34:])),
             samplerate=sr,
             dark_mode=self.dark_mode,
+            title=self.track_title,
+            artist=self.track_artist,
         )
         self.update()
 
@@ -638,15 +649,16 @@ class SpectrumPlayer(QMainWindow):
         pl_header = QLabel("Play queue")
         pl_header.setObjectName("SectionHeader")
 
-        add_to_queue_btn = QPushButton("+")
-        add_to_queue_btn.setFixedSize(26, 26)
-        add_to_queue_btn.setToolTip("Add songs to current queue")
-        add_to_queue_btn.setStyleSheet("padding: 0px; font-size: 15px; font-weight: 600;")
-        add_to_queue_btn.clicked.connect(self._append_files)
+        self.add_to_queue_btn = QPushButton()
+        self.add_to_queue_btn.setFixedSize(26, 26)
+        self.add_to_queue_btn.setIconSize(QSize(14, 14))
+        self.add_to_queue_btn.setToolTip("Add songs to current queue")
+        self.add_to_queue_btn.setStyleSheet("padding: 0px;")
+        self.add_to_queue_btn.clicked.connect(self._append_files)
 
         pl_header_row.addWidget(pl_header)
         pl_header_row.addStretch()
-        pl_header_row.addWidget(add_to_queue_btn)
+        pl_header_row.addWidget(self.add_to_queue_btn)
 
         self.list_widget = QListWidget()
         self.list_widget.itemDoubleClicked.connect(self._on_track_double_click)
@@ -777,6 +789,7 @@ class SpectrumPlayer(QMainWindow):
         self.next_btn.setIcon(make_transport_icon("next", self.dark_mode, 18))
         kind = "pause" if self.engine.is_playing else "play"
         self.play_btn.setIcon(make_transport_icon(kind, self.dark_mode, 24))
+        self.add_to_queue_btn.setIcon(make_transport_icon("plus", self.dark_mode, 14))
 
     def _on_system_theme_changed(self, _scheme=None):
         self.dark_mode = is_system_dark_mode(self.app)
@@ -1063,6 +1076,8 @@ class SpectrumPlayer(QMainWindow):
             self.engine.play()
 
             title, artist, art_bytes = extract_metadata(path)
+            self.visualizer.track_title = title
+            self.visualizer.track_artist = artist
             self.current_art_bytes = art_bytes
             self.track_label.setText(title)
             self.artist_label.setText(artist)

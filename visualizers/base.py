@@ -16,6 +16,10 @@ class AudioFrame:
     treble: float            # Mean high-frequency energy [0.0..1.0]
     samplerate: int
     dark_mode: bool
+    samplerate: int
+    dark_mode: bool
+    title: str = ""
+    artist: str = ""
 
 
 class BaseVisualizer(ABC):
