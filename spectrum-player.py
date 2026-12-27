@@ -29,8 +29,17 @@ from PyQt6.QtWidgets import (
     QSplitter, QFrame, QComboBox, QSizePolicy
 )
 
+DWMWA_USE_IMMERSIVE_DARK_MODE = 20
+DWMWA_SYSTEMBACKDROP_TYPE = 38
+
+DWMSBT_TRANSIENTWINDOW = 3  # Acrylic
+DWMSBT_TABBEDWINDOW = 4     # Mica Alt
+
 SUPPORTED_EXTS = {".mp3", ".wav", ".flac", ".ogg", ".aiff", ".aif"}
 
+def resource_path(relative_path: str) -> str:
+    base = getattr(sys, "_MEIPASS", os.path.dirname(os.path.abspath(__file__)))
+    return os.path.join(base, relative_path)
 
 def is_system_dark_mode(app: QApplication) -> bool:
     """Detects OS dark mode via Qt 6.5+ ColorScheme, with Windows/macOS fallbacks."""
@@ -160,7 +169,7 @@ def make_transport_icon(kind: str, dark: bool = True, size: int = 24) -> QIcon:
             length = s * 0.64
             painter.drawRoundedRect(QRectF(c - length / 2.0, c - thick / 2.0, length, thick), 1.0, 1.0)
             painter.drawRoundedRect(QRectF(c - thick / 2.0, c - length / 2.0, thick, length), 1.0, 1.0)
-            
+
     painter.end()
     return QIcon(pm)
 
@@ -487,7 +496,7 @@ class VisualizerWidget(QWidget):
         font = QFont("Segoe UI Variable", 18, QFont.Weight.DemiBold)
         font.setLetterSpacing(QFont.SpacingType.AbsoluteSpacing, 1.2)
         painter.setFont(font)
-        painter.drawText(QRectF(0, 14, w, 36), Qt.AlignmentFlag.AlignHCenter | Qt.AlignmentFlag.AlignTop, "Spectrum")
+        painter.drawText(QRectF(0, 14, w, 36), Qt.AlignmentFlag.AlignHCenter | Qt.AlignmentFlag.AlignTop, "")
 
 class FluentSlider(QSlider):
     """Windows 11 WinUI-style slider with a true antialiased circular thumb."""
@@ -557,7 +566,7 @@ class SpectrumPlayer(QMainWindow):
         self.setAcceptDrops(True)
 
         self.dark_mode = is_system_dark_mode(app)
-        self.backdrop_type = 2  # Mica
+        self.backdrop_type = DWMSBT_TABBEDWINDOW if self.dark_mode else DWMSBT_TRANSIENTWINDOW
         self.mica_active = False
 
         if sys.platform == "win32" and sys.getwindowsversion().build >= 22000:
@@ -604,12 +613,6 @@ class SpectrumPlayer(QMainWindow):
         top_bar = QHBoxLayout()
         top_bar.setSpacing(8)
         top_bar.addStretch()
-
-        if self.mica_active and sys.getwindowsversion().build >= 22621:
-            self.material_combo = QComboBox()
-            self.material_combo.addItems(["Mica", "Mica Alt", "Acrylic"])
-            self.material_combo.currentTextChanged.connect(self._change_material)
-            top_bar.addWidget(self.material_combo)
 
         self.mode_combo = QComboBox()
         self.mode_combo.addItems(get_visualizer_names())
@@ -793,6 +796,7 @@ class SpectrumPlayer(QMainWindow):
 
     def _on_system_theme_changed(self, _scheme=None):
         self.dark_mode = is_system_dark_mode(self.app)
+        self.backdrop_type = DWMSBT_TABBEDWINDOW if self.dark_mode else DWMSBT_TRANSIENTWINDOW
         self.visualizer.dark_mode = self.dark_mode
         if self.mica_active:
             apply_windows_mica(int(self.winId()), dark=self.dark_mode, backdrop_type=self.backdrop_type)
@@ -968,11 +972,6 @@ class SpectrumPlayer(QMainWindow):
             QScrollBar::handle:vertical {{ background: {scroll_handle}; border-radius: 3px; min-height: 24px; }}
             QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical {{ height: 0px; }}
         """)
-
-    def _change_material(self, name: str):
-        mapping = {"Mica": 2, "Acrylic": 3, "Mica Alt": 4}
-        self.backdrop_type = mapping.get(name, 2)
-        apply_windows_mica(int(self.winId()), dark=self.dark_mode, backdrop_type=self.backdrop_type)
 
     def _setup_shortcuts(self):
         QShortcut(QKeySequence(Qt.Key.Key_Space), self, self._toggle_play)
@@ -1150,7 +1149,16 @@ class SpectrumPlayer(QMainWindow):
 
 
 if __name__ == "__main__":
+    # Ensures Windows taskbar shows your custom icon instead of the Python icon
+    if sys.platform == "win32":
+        ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID("spectrum.music.player")
+
     app = QApplication(sys.argv)
+
+    icon_path = resource_path("icon.ico")
+    if os.path.exists(icon_path):
+        app.setWindowIcon(QIcon(icon_path))
+
     window = SpectrumPlayer(app)
     window.show()
     sys.exit(app.exec())
