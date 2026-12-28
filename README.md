@@ -3,7 +3,7 @@
 A lightweight, native desktop music player and real-time 60 FPS audio visualizer built with Python and PyQt6, featuring native Windows 11 **Mica Alt** (Dark Mode) and **Acrylic** (Light Mode) styling.
 
 <!-- Replace with a screenshot or GIF of Spectrum in action -->
-<!-- ![Spectrum Preview](docs/preview.gif) -->
+<!-- ![Spectrum Preview](./docs/preview.gif) -->
 
 ## Features
 
